@@ -96,7 +96,7 @@ CMD=("$LLAMA_BIN"
 #   * drafter-free modes (ngram-mod, ngram-cache) run without any draft file
 # The shipped configuration comma-combines both: draft-dspark (LFM3 DSpark
 # drafter) + ngram-mod. --spec-draft-n-max applies to the draft path; the
-# ngram block size is passed via SPEC_EXTRA (--spec-ngram-mod-n-max).
+# ngram block size is passed as --spec-ngram-mod-n-max from SPEC_N_MAX below.
 case "${SPEC_TYPE:-draft-dspark}" in
     *draft-*) SPEC_NEEDS_DRAFT=1 ;;   # draft-dspark / draft-dflash / draft-...
     *)        SPEC_NEEDS_DRAFT=0 ;;   # ngram-mod / ngram-cache (drafter-free)

@@ -253,13 +253,17 @@ write_env() {
     fi
 }
 # llm.env holds the single shipped configuration. It is written once and
-# preserved on re-run; a stale LLM_MODEL= (from the old multi-profile days) is
-# removed because serve.sh no longer reads it. REASONING_BUDGET_MESSAGE is
-# healed into env files that predate it. No model/profile switch exists.
+# preserved on re-run. A file from the old multi-profile days still carries
+# LLM_MODEL= and a per-profile REASONING_BUDGET (0 for fast, 256 for
+# balanced/thorough) — both wrong for LFM3, where 0 disables thinking and a
+# budget at/above the battery's max_tokens (200) truncates mid-thought. So a
+# legacy file is rewritten wholesale to restore the validated budget (160)
+# rather than patched. REASONING_BUDGET_MESSAGE is also healed into env files
+# that predate it. No model/profile switch exists.
 LLM_ENV=/etc/super-soaker/llm.env
 if [ -f "$LLM_ENV" ] && grep -q "^LLM_MODEL=" "$LLM_ENV"; then
-    echo "  dropping obsolete LLM_MODEL from $LLM_ENV (single fixed model now)"
-    grep -v "^LLM_MODEL=" "$LLM_ENV" > "${LLM_ENV}.tmp" && mv "${LLM_ENV}.tmp" "$LLM_ENV"
+    echo "  legacy multi-profile $LLM_ENV detected; rewriting for the fixed model"
+    rm -f "$LLM_ENV"
 fi
 if [ -f "$LLM_ENV" ] && ! grep -q "^REASONING_BUDGET_MESSAGE=" "$LLM_ENV"; then
     echo "  healing required REASONING_BUDGET_MESSAGE into $LLM_ENV"
