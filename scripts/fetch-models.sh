@@ -1,19 +1,24 @@
 #!/bin/bash
 # Fetch extra GGUF weights from Hugging Face for bench sweep matrices.
-# (bootstrap.sh already fetches the default serving pair; this is for the
-# additional quant/drafter variants used by bench/matrix.sh.)
+# (bootstrap.sh already fetches the shipped serving pair — LFM3-1.7B QAD-Q4_0
+# plus its DSpark-Q8_0 drafter; this is for the additional quant/drafter
+# variants used by bench/matrix.sh and the LFM3 quant sweep.)
 #
 # Usage:
-#   ./scripts/fetch-models.sh LFM2.5-2.6B-Q5_K_M.gguf LFM2.5-2.6B-DSpark-F16.gguf
+#   ./scripts/fetch-models.sh LFM3-1.7B-Q6_K.gguf LFM3-1.7B-DSpark-Q8_0.gguf
 #
 # Files resolve against these repos (first hit wins):
-#   LiquidAI/LFM2.5-2.6B-GGUF, LiquidAI/LFM2.5-2.6B-DSpark-GGUF
-#   LiquidAI/LFM2.5-8B-A1B-GGUF, LiquidAI/LFM2.5-8B-A1B-DSpark-GGUF
-#   unsloth/LFM2.5-8B-A1B-GGUF (Unsloth Dynamic quants, UD-*)
+#   LiquidAI/LFM3-1.7B-GGUF
+#   rasyosef/LFM3-1.7B-DSpark-GGUF
+#   LiquidAI/LFM2.5-2.6B-GGUF, LiquidAI/LFM2.5-2.6B-DSpark-GGUF (historical)
+#   LiquidAI/LFM2.5-8B-A1B-GGUF, LiquidAI/LFM2.5-8B-A1B-DSpark-GGUF (historical)
+#   unsloth/LFM2.5-8B-A1B-GGUF (historical, Unsloth Dynamic quants, UD-*)
 set -euo pipefail
 
 MODELS_DIR="${MODELS_DIR:-/var/lib/super-soaker/models}"
 REPOS=(
+    "https://huggingface.co/LiquidAI/LFM3-1.7B-GGUF/resolve/main"
+    "https://huggingface.co/rasyosef/LFM3-1.7B-DSpark-GGUF/resolve/main"
     "https://huggingface.co/LiquidAI/LFM2.5-2.6B-GGUF/resolve/main"
     "https://huggingface.co/LiquidAI/LFM2.5-2.6B-DSpark-GGUF/resolve/main"
     "https://huggingface.co/LiquidAI/LFM2.5-8B-A1B-GGUF/resolve/main"
@@ -41,7 +46,7 @@ download() {
 }
 
 if [ $# -eq 0 ]; then
-    set -- LFM2.5-2.6B-QAD-Q4_0.gguf LFM2.5-2.6B-DSpark-Q8_0.gguf
+    set -- LFM3-1.7B-QAD-Q4_0.gguf LFM3-1.7B-DSpark-Q8_0.gguf
 fi
 for f in "$@"; do download "$f"; done
 echo "done -> $MODELS_DIR"

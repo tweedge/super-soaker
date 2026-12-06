@@ -5,7 +5,7 @@
 #
 #   1-stt-wyoming-whisper-tiny      Wyoming STT  tcp/10300
 #   2-llm-llama.cpp-super-soaker-managed
-#                                   OpenAI API   tcp/8080  (model from --model)
+#                                   OpenAI API   tcp/8080  (LFM3-1.7B + DSpark)
 #   3-tts-wyoming-kokoro-82m        Wyoming TTS  tcp/10210
 #
 # Everything is built locally at pinned versions and installed natively (no
@@ -14,28 +14,14 @@
 # mode set to MAXN_SUPER (clocks boost under load, scale down at idle —
 # nothing is pinned).
 #
+# There is one shipped LLM configuration (LFM3-1.7B QAD-Q4_0 + its DSpark-Q8_0
+# drafter, draft-dspark + ngram-mod speculation). No profile switch: a single
+# option is simpler to run and maintain, and it is the best fit measured today.
+#
 # Usage:  sudo ./bootstrap.sh [--skip-build] [--no-reboot] [--force-jobs]
 #   --skip-build   reuse wheels/binaries already in /opt/super-soaker/cache
 #   --no-reboot    do not reboot at the end (services start anyway)
 #   --force-jobs   allow JOBS>2 (dangerous on 8 GB devices — see below)
-#
-#   --model {fast|balanced|thorough|frontier}   default balanced
-#                                         fast      = LFM2.5-1.2B-Instruct, no
-#                                                     reasoning (lowest latency)
-#                                         balanced  = LFM2.5-2.6B + reasoning
-#                                         thorough  = LFM2.5-8B-A1B MoE + reasoning
-#                                         frontier  = LFM3-1.7B (newest Liquid
-#                                                     model) + reasoning
-#   --reasoning-budget {N|off|on|auto}    thinking token budget; N caps
-#                                         thinking at N tokens (0 = off).
-#                                         Defaults per model: 0 for fast,
-#                                         256 for balanced and thorough.
-#                                         REASONING_BUDGET_MESSAGE is required
-#                                         and always written to llm.env: it is
-#                                         injected before the end-of-thinking
-#                                         tag when the budget force-closes a
-#                                         draft (no ragged mid-thought dumps).
-#
 # Build parallelism is RAM-critical: the compilers (especially nvcc for ONNX
 # Runtime) peak at several GB per thread on an 8 GB Orin Nano Super. JOBS=1 is
 # the safe default and the build takes a WHILE (1-2 h); JOBS=2 is the tested
@@ -58,8 +44,6 @@ SERVICE_USER="super-soaker"
 SKIP_BUILD=0
 DO_REBOOT=1
 FORCE_JOBS=0
-LLM_MODEL=""
-REASONING_BUDGET_ARG=""
 # required wrap-up, injected before the end-of-thinking tag when the reasoning
 # budget force-closes thinking (llama-server --reasoning-budget-message)
 REASONING_BUDGET_MESSAGE="[budget reached — answer briefly in spoken form]"
@@ -72,35 +56,10 @@ while [ $# -gt 0 ]; do
         --skip-build)  SKIP_BUILD=1 ;;
         --no-reboot)   DO_REBOOT=0 ;;
         --force-jobs)  FORCE_JOBS=1 ;;
-        --model)       if [ $# -lt 2 ]; then
-                           echo "--model requires a value: fast, balanced, thorough, or frontier" >&2
-                           exit 2
-                       fi
-                       LLM_MODEL="$2"; shift ;;
-        --model=*)     LLM_MODEL="${1#--model=}" ;;
-        --reasoning-budget)
-                       if [ $# -lt 2 ]; then
-                           echo "--reasoning-budget requires a value: N tokens, off, on, or auto" >&2
-                           exit 2
-                       fi
-                       REASONING_BUDGET_ARG="$2"; shift ;;
-        --reasoning-budget=*)
-                       REASONING_BUDGET_ARG="${1#--reasoning-budget=}" ;;
         *) echo "unknown argument: $1" >&2; exit 2 ;;
     esac
     shift
 done
-case "$LLM_MODEL" in
-    ""|fast|balanced|thorough|frontier) ;;
-    *) die "unknown --model '$LLM_MODEL' (fast | balanced | thorough | frontier)" ;;
-esac
-if [ -n "$REASONING_BUDGET_ARG" ]; then
-    case "$REASONING_BUDGET_ARG" in
-        off|on|auto) ;;
-        ''|*[!0-9]*) die "--reasoning-budget must be a non-negative integer or off|on|auto (got '$REASONING_BUDGET_ARG')" ;;
-        *) [ "$REASONING_BUDGET_ARG" -le 8192 ] || die "--reasoning-budget too large (max 8192)" ;;
-    esac
-fi
 
 # 1 compile thread by default; >2 needs --force-jobs (deps/limit-jobs.sh).
 JOBS="${JOBS:-1}"
@@ -232,70 +191,22 @@ fetch() {
     mv "${dest}.part" "${dest}"
 }
 
-# effective model: explicit flag, else installed value, else default
-LLM_ENV=/etc/super-soaker/llm.env
-EFF_MODEL="$LLM_MODEL"
-if [ -z "$EFF_MODEL" ] && [ -f "$LLM_ENV" ]; then
-    EFF_MODEL=$(grep -E "^LLM_MODEL=" "$LLM_ENV" | head -1 | cut -d= -f2 || true)
-fi
-# legacy profile names (pre-rename) still resolve so old env files keep working
-case "$EFF_MODEL" in
-    lfm2.5-1.2b-chat)        EFF_MODEL=fast ;;
-    lfm2.5-2.6b-reasoning)   EFF_MODEL=balanced ;;
-    lfm2.5-8b-a1b-reasoning) EFF_MODEL=thorough ;;
-esac
-EFF_MODEL="${EFF_MODEL:-balanced}"
-case "$EFF_MODEL" in
-    fast|balanced|thorough|frontier) ;;
-    *) die "unknown LLM_MODEL '$EFF_MODEL' in ${LLM_ENV} (valid profiles: fast | balanced | thorough | frontier)" ;;
-esac
-
-case "$EFF_MODEL" in
-  balanced)
-    log "  LLM: LFM2.5-2.6B QAD-Q4_0 (balanced profile)"
-    fetch "https://huggingface.co/LiquidAI/LFM2.5-2.6B-GGUF/resolve/main/LFM2.5-2.6B-QAD-Q4_0.gguf" \
-          "${MODEL_DIR}/LFM2.5-2.6B-QAD-Q4_0.gguf" \
-          "a247afd6414918eac8e520a9e6137dc271235461ecbe1180462221d5b8d40b03"
-    fetch "https://huggingface.co/LiquidAI/LFM2.5-2.6B-DSpark-GGUF/resolve/main/LFM2.5-2.6B-DSpark-Q8_0.gguf" \
-          "${MODEL_DIR}/LFM2.5-2.6B-DSpark-Q8_0.gguf" \
-          "85a98fafdaf1328b6876fd1360d7ed69e74c6cefc14dd07fb6306e1940386c87"
-    ;;
-  thorough)
-    log "  LLM: LFM2.5-8B-A1B UD-IQ2_M (thorough profile)"
-    # Unsloth UD-IQ2_M is the largest 8B-A1B quant that fits with STT+TTS
-    # resident on the 8 GB box without touching swap (see README "Model
-    # choice"); the drafter is LiquidAI's official DSpark-Q8_0.
-    fetch "https://huggingface.co/unsloth/LFM2.5-8B-A1B-GGUF/resolve/main/LFM2.5-8B-A1B-UD-IQ2_M.gguf" \
-          "${MODEL_DIR}/LFM2.5-8B-A1B-UD-IQ2_M.gguf" \
-          "463670a7140a5d9e2a05f05afce1cd55e81ec764bbfd26e80287727d3e48645f"
-    fetch "https://huggingface.co/LiquidAI/LFM2.5-8B-A1B-DSpark-GGUF/resolve/main/LFM2.5-8B-A1B-DSpark-Q8_0.gguf" \
-          "${MODEL_DIR}/LFM2.5-8B-A1B-DSpark-Q8_0.gguf" \
-          "78c6edb3ec97d54fa2e6ec1ba44c394db0a1ae62fcd854d2193389c1295e0a6d"
-    ;;
-  frontier)
-    log "  LLM: LFM3-1.7B QAD-Q4_0 (frontier profile)"
-    # LFM3-1.7B is Liquid's tri-hybrid text model (24 layers: 13 gated short
-    # convs, 5 sliding-window + 6 global attention), 256K-context capable and
-    # reasoning-on by default. QAD-Q4_0 is LiquidAI's official quant-aware
-    # 4-bit build and measured best on the frozen battery; there is no LFM3
-    # DSpark drafter, so this profile has no draft file.
-    fetch "https://huggingface.co/LiquidAI/LFM3-1.7B-GGUF/resolve/main/LFM3-1.7B-QAD-Q4_0.gguf" \
-          "${MODEL_DIR}/LFM3-1.7B-QAD-Q4_0.gguf" \
-          "43a7d09a0e9cba91b63eb7052488b9564569bddfd65754d2e426465e572a7452"
-    ;;
-  fast)
-    log "  LLM: LFM2.5-1.2B-Instruct Q8_0 (fast profile)"
-    # Q8_0 chosen over QAD-Q4_0 for fidelity insurance (notes/07: battery
-    # accuracy is identical at QAD-Q4_0/Q8_0/F16 — the cap is the model —
-    # but Q8_0 removes quant noise from the equation at a modest speed cost).
-    fetch "https://huggingface.co/LiquidAI/LFM2.5-1.2B-Instruct-GGUF/resolve/main/LFM2.5-1.2B-Instruct-Q8_0.gguf" \
-          "${MODEL_DIR}/LFM2.5-1.2B-Instruct-Q8_0.gguf" \
-          "f6b981dcb86917fa463f78a362320bd5e2dc45445df147287eedb85e5a30d26a"
-    fetch "https://huggingface.co/LiquidAI/LFM2.5-1.2B-Instruct-DSpark-GGUF/resolve/main/LFM2.5-1.2B-Instruct-DSpark-Q8_0.gguf" \
-          "${MODEL_DIR}/LFM2.5-1.2B-Instruct-DSpark-Q8_0.gguf" \
-          "9f2fd36f4ea26e66b2732cefead2586d90220d829d70e63de8030e3878d49ef5"
-    ;;
-esac
+# effective model: there is exactly one shipped configuration.
+log "  LLM: LFM3-1.7B QAD-Q4_0 + DSpark-Q8_0 drafter"
+# LFM3-1.7B is Liquid's tri-hybrid text model (24 layers: 13 gated short
+# convs, 5 sliding-window + 6 global attention), 256K-context capable and
+# reasoning-on by default. QAD-Q4_0 is LiquidAI's official quant-aware 4-bit
+# build and measured best on the frozen battery; F16 does not fit with
+# STT+TTS resident. The drafter is the community DSpark-Q8_0 for LFM3
+# (rasyosef/LFM3-1.7B-DSpark-GGUF) — LiquidAI publishes DSpark only for
+# LFM2.5, and this is the matched pair that loads and measures a warm-path
+# win on this box (see PERFORMANCE.md).
+fetch "https://huggingface.co/LiquidAI/LFM3-1.7B-GGUF/resolve/main/LFM3-1.7B-QAD-Q4_0.gguf" \
+      "${MODEL_DIR}/LFM3-1.7B-QAD-Q4_0.gguf" \
+      "43a7d09a0e9cba91b63eb7052488b9564569bddfd65754d2e426465e572a7452"
+fetch "https://huggingface.co/rasyosef/LFM3-1.7B-DSpark-GGUF/resolve/main/LFM3-1.7B-DSpark-Q8_0.gguf" \
+      "${MODEL_DIR}/LFM3-1.7B-DSpark-Q8_0.gguf" \
+      "ef29c215c1f4beb260206e8da18ac43797c1a45f34231ece79683ecf7865218e"
 fetch "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/kokoro-v1.0.fp16.onnx" \
       "${TTS_DIR}/kokoro-v1.0.fp16.onnx" \
       "c1610a859f3bdea01107e73e50100685af38fff88f5cd8e5c56df109ec880204"
@@ -341,52 +252,31 @@ write_env() {
         echo "  wrote ${file}"
     fi
 }
-# llm.env reflects the chosen serving profile. It is rewritten when an
-# explicit --model or --reasoning-budget differs from what is installed
-# (those are the supported ways to switch config on an installed node);
-# otherwise existing edits are preserved. EFF_MODEL (resolved before the
-# model fetch above) is the effective profile.
-# sensible thinking-budget defaults per model
-case "$EFF_MODEL" in
-    fast)     DEFAULT_BUDGET=0 ;;    # no reasoning in this profile
-    frontier) DEFAULT_BUDGET=160 ;;  # LFM3 always thinks; 160 lands the
-                                     # wrap-up inside a voice-length answer
-    *)        DEFAULT_BUDGET=256 ;;  # balanced / thorough
-esac
-if [ -f "$LLM_ENV" ]; then
-    cur_model=$(grep -E "^LLM_MODEL=" "$LLM_ENV" | head -1 | cut -d= -f2 || true)
-    cur_budget=$(grep -E "^REASONING_BUDGET=" "$LLM_ENV" | head -1 | cut -d= -f2 || true)
-    need_rewrite=0
-    if [ -n "$LLM_MODEL" ] && ! grep -q "^LLM_MODEL=$LLM_MODEL$" "$LLM_ENV"; then
-        need_rewrite=1
-    fi
-    if [ -n "$REASONING_BUDGET_ARG" ] && [ "$cur_budget" != "$REASONING_BUDGET_ARG" ]; then
-        need_rewrite=1
-    fi
-    # legacy profile name stored in the env file: heal it to the new name
-    case "${cur_model:-}" in
-        lfm2.5-1.2b-chat|lfm2.5-2.6b-reasoning|lfm2.5-8b-a1b-reasoning) need_rewrite=1 ;;
-    esac
-    # REASONING_BUDGET_MESSAGE is required: heal env files that predate it
-    if ! grep -q "^REASONING_BUDGET_MESSAGE=" "$LLM_ENV"; then
-        need_rewrite=1
-    fi
-    if [ "$need_rewrite" = "1" ]; then
-        echo "  updating LLM config (model=$EFF_MODEL): rewriting $LLM_ENV"
-        rm -f "$LLM_ENV"
-    fi
+# llm.env holds the single shipped configuration. It is written once and
+# preserved on re-run; a stale LLM_MODEL= (from the old multi-profile days) is
+# removed because serve.sh no longer reads it. REASONING_BUDGET_MESSAGE is
+# healed into env files that predate it. No model/profile switch exists.
+LLM_ENV=/etc/super-soaker/llm.env
+if [ -f "$LLM_ENV" ] && grep -q "^LLM_MODEL=" "$LLM_ENV"; then
+    echo "  dropping obsolete LLM_MODEL from $LLM_ENV (single fixed model now)"
+    grep -v "^LLM_MODEL=" "$LLM_ENV" > "${LLM_ENV}.tmp" && mv "${LLM_ENV}.tmp" "$LLM_ENV"
+fi
+if [ -f "$LLM_ENV" ] && ! grep -q "^REASONING_BUDGET_MESSAGE=" "$LLM_ENV"; then
+    echo "  healing required REASONING_BUDGET_MESSAGE into $LLM_ENV"
+    rm -f "$LLM_ENV"
 fi
 write_env "$LLM_ENV" \
-    "# super-soaker LLM tuning (see notes/03-final-config.md)" \
+    "# super-soaker LLM tuning (see notes/03-final-config.md and notes/08-lfm3-frontier.md)" \
+    "# One fixed model: LFM3-1.7B QAD-Q4_0 + DSpark-Q8_0, draft-dspark+ngram-mod." \
     "PORT=8080" "N_BATCH=1024" "UBATCH=256" "KV_TYPE=q8_0" \
     "SPEC=auto" "CACHE_REUSE=256" "PRIO=2" \
     "SELF_TEST=on" \
-    "LLM_MODEL=$EFF_MODEL" \
-    "REASONING_BUDGET=${REASONING_BUDGET_ARG:-$DEFAULT_BUDGET}" \
+    "REASONING_BUDGET=160" \
     "REASONING_BUDGET_MESSAGE=\"$REASONING_BUDGET_MESSAGE\"" \
-    "# per-model defaults (CTX, model paths) are applied from LLM_MODEL in" \
-    "# serve.sh; REASONING_BUDGET above: N caps thinking at N tokens," \
-    "# 0/off disables thinking, on = always think, auto = detect from template." \
+    "# model paths, CTX and spec mode are fixed in serve.sh; explicit env" \
+    "# overrides (MODEL_PATH, DRAFT_PATH, CTX, ...) still win if you edit this." \
+    "# REASONING_BUDGET caps thinking at N tokens: 160 lands LFM3's wrap-up" \
+    "# inside a voice-length answer (0/off disables, on always thinks)." \
     "# REASONING_BUDGET_MESSAGE is required: injected before the end-of-" \
     "# thinking tag when the budget force-closes a draft." \
     "#CTX=32768"

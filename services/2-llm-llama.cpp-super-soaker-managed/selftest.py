@@ -76,7 +76,7 @@ def stream_chat(url, payload, timeout=180):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--base-url", default="http://127.0.0.1:8080")
-    ap.add_argument("--model", default="LFM2.5-2.6B")
+    ap.add_argument("--model", default="LFM3-1.7B-QAD-Q4_0")
     ap.add_argument("--out", default="/tmp/selftest.json")
     args = ap.parse_args()
     base = args.base_url.rstrip("/")

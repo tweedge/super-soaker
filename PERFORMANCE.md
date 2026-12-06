@@ -1,6 +1,6 @@
 # Performance notes
 
-These are the measurements behind super-soaker's defaults, taken on the target hardware: an NVIDIA Jetson Orin Nano Super (8 GB) running L4T 36.4.4, JetPack 6.x, CUDA 12.6, with the full voice stack resident. The README tells you how to install and run it; this file is for deciding whether to change a knob, pick a different profile, or repeat an experiment.
+These are the measurements behind super-soaker's defaults, taken on the target hardware: an NVIDIA Jetson Orin Nano Super (8 GB) running L4T 36.4.4, JetPack 6.x, CUDA 12.6, with the full voice stack resident. The README tells you how to install and run it; this file is for deciding whether to change a knob, understand why one model was chosen over the alternatives, or repeat an experiment.
 
 The short version: the stack fits, nothing swaps, and speculative decoding is the only lever that gets past the GPU's batch-1 memory-bandwidth ceiling without trading away quality. Most of the obvious alternatives were measured and rejected; they are listed at the end so nobody has to rediscover them.
 
@@ -21,7 +21,7 @@ The pipeline is: user stops speaking → STT finalizes → LLM generates → TTS
 |---|---|---|
 | STT finalize (3 s utterance) | ~0.3–1.0 s | Whisper tiny/en int8 on CUDA; scales with utterance length |
 | LLM TTFT (warm) | 0.3–0.5 s | prompt-cache hit on the HA Assist prefix |
-| LLM decode | 42–90 tok/s battery mean, by profile | templated traffic reaches 119–238 tok/s |
+| LLM decode | ~55 cold / 97 warm tok/s battery mean (shipped config) | templated traffic reaches 119–238 tok/s |
 | first sentence → TTS | ~8–12 tokens | TTS starts at the first sentence boundary |
 | TTS time-to-first-chunk | 0.48–0.68 s | Kokoro fp16 on CUDA, Wyoming streaming |
 | TTS sustained | 5.2–7.1 s of audio per second of wall time | roughly 5× faster than playback; never the bottleneck |
@@ -54,20 +54,22 @@ The prompt cache (`--cache-reuse 256`) is what keeps the warm path warm. The sta
 
 `bench/ha_benchmark.py` and `bench/ha_battery.json` hold a frozen 30-scenario battery: 20 tool scenarios from the HA Assist API surface (including no-tool negatives that punish over-triggering) and 10 factual/brevity scenarios. Every profile gets identical prompts and `max_tokens`. The battery reports per-scenario decode tok/s from the server, end-to-end latency, tool accuracy, quality accuracy, and brevity.
 
-Archived results are in `bench/results/`: `ha_A`–`ha_C` are the early words/s era, `ha_D` the original 8B, `ha_E`/`ha_F` the 2.6B original and optimized, `ha_G`/`ha_H` the 8B original and optimized, `ha_I` the 1.2B as shipped, and `ha_lfm3-*` the LFM3-1.7B quant/spec/reasoning sweeps (2026-11). Old result files are never edited.
+Archived results are in `bench/results/`: `ha_A`–`ha_C` are the early words/s era, `ha_D` the original 8B, `ha_E`/`ha_F` the 2.6B original and optimized, `ha_G`/`ha_H` the 8B original and optimized, `ha_I` the 1.2B as shipped, `ha_lfm3-*` the LFM3-1.7B quant/spec/reasoning sweeps (2026-11), and `ha_K-lfm3-dspark-boot` the shipped-config on-boot validation (three fresh-boot reps, 2026-12). Old result files are never edited.
 
 `bench/profile_battery.sh` is the harness used for the LFM3 sweeps: it starts `llama-server` with exactly `serve.sh`'s flags, refuses to run if a server already owns the port, runs a memory watchdog (kills the server below 80 MB `MemAvailable`), runs N battery reps, and writes a `mem_<label>.json` with peak `MemTotal−MemFree−Cached` and the server's `VmSwap`. `bench/sweep_frontier.sh` drives the quant / spec / reasoning stages on top of it.
 
 "Novel" in the tables below means 12 unique prompts as a free-form speech proxy. "Templated" is an identical-utterance probe: the HA boilerplate ceiling with fixed tool JSON and repeated phrasing. The battery mean is per-scenario decode across all 30 scenarios.
 
-## Profiles as shipped
+## Configurations measured (historical)
+
+The stack ships one configuration today: LFM3-1.7B QAD-Q4_0 + DSpark + ngram-mod. The rows below are the shootout that led here, kept for provenance (the profiles are no longer selectable). Ads of `balanced`/`thorough`/`fast` describe the retired LFM2.5 options.
 
 | profile | model | novel tok/s | templated tok/s | battery mean | warm TTFT | average reply | tool / quality |
 |---|---|---|---|---|---|---|---|
-| `fast` | LFM2.5-1.2B-Instruct Q8_0 | ~83 | - | **84.4** | **0.19 s** | **0.49 s** | **85% / 70%** |
-| `balanced` (default) | LFM2.5-2.6B QAD-Q4_0 | **59.9** | **237.6** | 63.2 | 0.32 s | **1.38 s** | 90% / 80% |
-| `thorough` | LFM2.5-8B-A1B UD-IQ2_M | 38.1 | 119 | 41.6 | 0.51 s | 3.60 s | **95–100% / 90%** |
-| `frontier` | LFM3-1.7B QAD-Q4_0 + ngram-mod | ~42 | 75–97 (steady) | 75–97 (steady) | 0.26–0.35 s | 1.6–2.3 s | 85–90% / 80–90% |
+| `fast` (retired) | LFM2.5-1.2B-Instruct Q8_0 | ~83 | - | **84.4** | **0.19 s** | **0.49 s** | **85% / 70%** |
+| `balanced` (retired) | LFM2.5-2.6B QAD-Q4_0 | **59.9** | **237.6** | 63.2 | 0.32 s | **1.38 s** | 90% / 80% |
+| `thorough` (retired) | LFM2.5-8B-A1B UD-IQ2_M | 38.1 | 119 | 41.6 | 0.51 s | 3.60 s | **95–100% / 90%** |
+| **shipped** | **LFM3-1.7B QAD-Q4_0 + DSpark + ngram-mod** | ~42 | 85 (ngram) / ~97 (warm combo) | ~55 cold / 97 warm | 0.26–0.39 s | 1.6–2.3 s | 85–90% / 80–90% |
 
 The archived 8B runs scored 95–100% tool and 90% quality; the range is battery noise at n=1 per scenario, not a configuration change. tok/s and latency are stable.
 
@@ -122,11 +124,11 @@ The stack also carries a local llama.cpp patch, `deps/patches/mmvq-orin-crossove
 | target quant | QAD-Q4_0 | UD-IQ2_M | higher-fidelity targets do not buy acceptance and cost raw speed |
 | `fast` verdict | - | - | plain `draft-dspark`, `n_max` 9, Q8_0 target; 2.99 accepted per step means the native drafter's trained block length wins, and ngram/p-min/p-split/backend sampling were all neutral or worse |
 
-## The LFM3-1.7B hunt (the `frontier` profile)
+## The LFM3-1.7B hunt (now the shipped model)
 
 LFM3-1.7B is Liquid's successor to LFM2.5. It is a 1.73B tri-hybrid: 24 layers made of 13 gated short convolutions, 5 sliding-window attention layers (256-token window) and 6 global attention layers, plus a 128K vocabulary and a 256K-token context ceiling. It is reasoning-on by default, and it needs llama.cpp b11960 or newer — older builds do not know the `lfm3` architecture at all. The repo pin moved from b11552 to llama.cpp **v0.9.0** (`cd959bae99`, build 12110) for this profile. The LFM2.5 rows above were measured on the old binary and were not re-benchmarked; on v0.9.0 all three LFM2.5 profiles still assemble the expected DSpark/ngram-mod command lines and pass their self-tests (`fast`, `balanced`, `thorough` verified 2026-11-08), so the pin bump did not break them, but treat their accuracy/speed table as b11552 measurements.
 
-**There is no DSpark (or DFlash) drafter for LFM3.** LiquidAI publishes DSpark drafts for LFM2.5-1.2B/2.6B/8B-A1B/24B-A2B and VL-3B only, and a Hugging Face search for `LFM3-DSpark` returns nothing. The alternative is the drafter-free `ngram-mod` speculative mode, which llama.cpp enables for any model; it is measured below.
+**LiquidAI publishes no DSpark (or DFlash) drafter for LFM3** — docs list drafts for LFM2.5-1.2B/2.6B/8B-A1B/24B-A2B and VL-3B only, and the LFM3 model matrix shows `Drafter ✗`. However, a community DSpark exists: `rasyosef/LFM3-1.7B-DSpark` (Q8_0 GGUF in `-GGUF`), distilled via `vllm speculators` against an F16 target. It is a matched pair that loads on v0.9.0 without the mismatched-drafter crash. On the quantized QAD-Q4_0 target its acceptance is lower than the card's F16/A100 2.83 (~0.30 median / ~0.42 mean, mean len 2.1–2.9). The measurements below predate the drafter; the DSpark-on-LFM3 section that follows adds it.
 
 Sampling per Liquid's card (temperature 0.1, top_k 50, repetition_penalty 1.1) is what the battery already uses. Every run below is the frozen battery, `CTX=16384`, q8_0 KV, `--cache-reuse 256`, STT+TTS resident, with `bench/profile_battery.sh`.
 
@@ -171,15 +173,31 @@ With no drafter available, `ngram-mod` is the only speculative mode. It is quali
 | QAD-Q4_0, budget 160, no spec | 85/90/95/90/90 | 90/70/90/70/80 | 39.7 flat | 3.46–3.57 s | ~40 |
 | **QAD-Q4_0, budget 160, ngram-mod n-max 7** | **85/90/90/90/85** | **90/80/90/90/80** | **39.6 → 75.5 → 80.0 → 87.3 → 96.6** | **1.56–2.32 s** | **~42** |
 
-The first rep after a restart runs at the no-spec rate while the n-gram table fills; steady-state replies are ~2× faster. Accuracy is statistically indistinguishable between the two rows at n=5. `frontier` ships with `ngram-mod` on by default. `SPEC=off` in `llm.env` reverts to the non-speculative path, and `SPEC_TYPE`/`SPEC_N_MAX` are honoured as for the other profiles.
+The first rep after a restart runs at the no-spec rate while the n-gram table fills; steady-state replies are ~2× faster. Accuracy is statistically indistinguishable between the two rows at n=5. Before the community drafter was found, the stack shipped with `ngram-mod` alone. `SPEC=off` in `llm.env` still reverts to the non-speculative path, and `SPEC_TYPE`/`SPEC_N_MAX` are honoured.
+
+### DSpark on LFM3, and the on-boot fit
+
+The community DSpark drafter was then added and the combined `draft-dspark,ngram-mod` measured against `ngram-mod` alone on the frozen battery, clean box (CTX 16384, budget 160, q8_0 KV, STT/TTS stopped, 3 reps):
+
+| config | battery tok/s (cold / steady) | tool acc | quality acc | peak RAM (clean) |
+|---|---|---|---|---|
+| ngram-mod only | 39.5 → 76–85 | 83% | 90% | 2726 MB |
+| draft-dspark only | ~55 flat | 85% | 87% | 5418 MB |
+| **draft-dspark + ngram-mod** | **~55 cold → 97–103 warm** | **85%** | **90%** | **3649 MB** |
+
+DSpark alone is a net loss (its ~0.30 acceptance on the quantized target does not beat ngram-mod's templated fill), but comma-combined it adds ~15–20% on top of ngram-mod's warm steady state and is quality-neutral. It ships that way.
+
+The historical worry was that DSpark+ngram would not fit with STT and TTS resident. It was tested the honest way — enable it, **reboot**, and measure the booted stack with all three services resident: `MemAvailable` bottomed at **1.74 GB** during the battery, `VmSwap` stayed **0**, and the system `SwapFree` never moved. The earlier "it thrashes at 7.4 GB" reading came from measuring right after stopping the services (stale page cache + nvgpu pool, not a live service); a fresh boot with the full stack clears that and the configuration fits with ~1.7 GB headroom. See the memory-methodology note in AGENTS.md.
+
+Why ship it over the retired LFM2.5 `balanced`: it ties or beats `balanced` on accuracy, its steady-state speed is higher once speculation is warm, and the single configuration is simpler to operate. The one honest trade is a slower cold first reply (~55 tok/s before the n-gram table and prompt cache fill) versus `balanced`'s more predictable floor — acceptable for a box that is idle ~99% of the time.
 
 ### Frontier power
 
 `tegrastats` `VDD_IN` at 0.5 s during the 5-rep ngram run: min 4.80 W, median 16.49 W, p95 17.32 W, max 17.47 W — the same envelope as the other profiles (whole-board, `MAXN_SUPER`, clocks un-pinned).
 
-### Why `frontier` is not the default
+### Why this is the only shipped model
 
-It ties or beats `balanced` on accuracy and its steady-state speed is excellent, but its *cold* reply (first request after a restart, before n-gram tables fill, and with a cold prompt cache) is slower than `balanced`'s, and its reasoning pass makes worst-case replies less predictable. `balanced` remains the default for a voice assistant; `frontier` is the profile to choose when the newest Liquid model's higher ceiling matters more than a predictable floor. This node is left running `frontier` (`LLM_MODEL=frontier` in `llm.env`) because that is the model this work was asked to install and validate; switching back is one `sudo ./bootstrap.sh --model balanced`.
+It ties or beats the retired LFM2.5 `balanced` on accuracy, and its steady-state speed is higher once speculation is warm (draft-dspark+ngram-mod). Shipping one option removes a profile selector that had to be fetched, served, and documented in lockstep, which is a real maintenance cost for a single-purpose box. The cold first reply (~55 tok/s) is the honest downside versus `balanced`'s more predictable floor, and it is accepted because the node is idle the overwhelming majority of the time. The older LFM2.5 profiles were retired 2026-12; their numbers above are kept for provenance.
 
 ## The 8B-A1B quant hunt
 
@@ -207,7 +225,7 @@ All figures are `MemTotal − MemFree − Cached` deltas with the stack resident
 | LLM `fast` (llama.cpp + nvgpu pool) | ~2.6 GB | flat under load |
 | LLM `balanced` | ~3.0 GB | flat under load |
 | LLM `thorough` (UD-IQ2_M + DSpark) | ~4.3 GB | ~4.8 GB |
-| LLM `frontier` (LFM3-1.7B QAD-Q4_0, no drafter) | ~1.0 GB | flat under load |
+| LLM shipped (LFM3-1.7B QAD-Q4_0 + DSpark-Q8_0) | ~1.4 GB | flat under load |
 | STT (Whisper tiny/en int8) | ~0.7 GB | flat |
 | TTS (Kokoro fp16, ONNX CUDA; arena pre-sized) | ~1.3 GB | ~1.3 GB (high-water reached at boot) |
 | OS (headless) | ~0.8 GB | - |
@@ -216,7 +234,7 @@ All figures are `MemTotal − MemFree − Cached` deltas with the stack resident
 | **total, `thorough`** | **~6.9 / 7.4 GB** | **~7.0 / 7.4 GB** |
 | **total, `frontier`** | **~5.3 / 7.4 GB** | **~5.3 / 7.4 GB** |
 
-That is roughly 1.2 GB of headroom at peak on `balanced` (~1.8 GB on `fast`), ~0.5 GB on `thorough`, and ~2.1 GB on `frontier`. The `frontier` figure is measured (not estimated) with STT and TTS resident: 5.13 GB after model load, 5.34 GB peak across five battery reps, server `VmSwap` 0. LFM3-1.7B is simply a small model — its QAD-Q4_0 weights are 1.05 GB — so it is the roomiest profile despite carrying more capable weights than `balanced`.
+That is roughly 1.2 GB of headroom at peak on the retired `balanced`, ~1.8 GB on `fast`, and ~0.5 GB on `thorough`. The shipped configuration is measured (not estimated) with STT and TTS resident on a **fresh boot**: `MemAvailable` bottomed at 1.74 GB during the battery (drafter included), server `VmSwap` 0, system `SwapFree` unchanged. LFM3-1.7B is a small model — its QAD-Q4_0 weights are 1.05 GB — so even with the ~0.34 GB drafter it is roomier than the retired `balanced` despite carrying more capable weights.
 
 F16 does **not** fit: with STT+TTS resident it peaked at 7.41 / 7.4 GB with 190 MB of server swap, the watchdog killed it, and every battery request then failed with connection-refused. That is the same failure class as the 8B-A1B Q4_0 attempt. Q8_0 fits (5.97 GB peak, zero swap) but is slower than every smaller quant on Orin, so it was not selected. The measured `thorough` peak was 7.04 / 7.62 GB with zero swap. Every service pins `MemorySwapMax=0` and the system sets `vm.swappiness=10`, so "is anything swapped?" should be *no* by construction.
 
@@ -252,11 +270,11 @@ The guiding rule: maximum performance inside a hard 8 GB envelope, while tolerat
 
 | decision | chosen | rejected | why |
 |---|---|---|---|
-| model size | 1.2B / 2.6B / 8B-A1B (`fast` / `balanced` / `thorough`) | 7B dense, 20B+ | the three profiles are the LFM2.5 sizes that fit alongside STT and TTS; dense 8B-class weights do not fit at usable quants |
+| model size | LFM3-1.7B (single option) | the retired LFM2.5 1.2B/2.6B/8B-A1B profiles | one configuration is simpler to run and maintain; LFM3 ties or beats the 2.6B on accuracy and is faster warm, so carrying a profile selector no longer bought anything |
 | target quant | QAD-Q4_0 (dense), UD-IQ2_M (8B-A1B) | Q4_K_M, Q5_K_M for the 8B | QAD is LiquidAI's quality-preserving quantization-aware distill; only IQ2-class quants fit for the 8B, and UD-IQ2_M won the four-quant shootout |
-| draft model | DSpark-Q8_0 | no draft, F16 or Q4 draft | speculative decoding is the one lever past the batch-1 streaming cap, and it is quality-neutral; acceptance is drafter-quant invariant, so Q8_0 wins on cost, and an F16 drafter is a measured net loss on the iGPU |
+| draft model | DSpark-Q8_0 (community LFM3) + ngram-mod | no draft, ngram-mod alone, F16 or Q4 draft | speculative decoding is the one lever past the batch-1 streaming cap, and it is quality-neutral; acceptance is drafter-quant invariant, so Q8_0 wins on cost, and an F16 drafter is a measured net loss on the iGPU. On the quantized LFM3 target DSpark alone is flat, so it is comma-combined with ngram-mod for the warm-path win |
 | KV cache | q8_0 at 16k context | f16, 32k | q8_0 halves KV RAM with no observed quality hit; 16k keeps the long HA prompt and history with 4× headroom while saving ~350 MB |
-| reasoning budget | 256 tokens | 0 / unlimited | bounded scratch thinking keeps some reasoning quality while keeping reply latency predictable; unlimited thinking blows the voice budget |
+| reasoning budget | 160 tokens | 0 / 256 | LFM3 always thinks; 160 lands the wrap-up inside the battery's answer caps (a budget at/above `max_tokens` truncates mid-thought and looks like a quality failure) |
 | runtime | llama.cpp, single slot | vLLM, batching | vLLM's pool and scheduler overhead measured 2.8–3.3 GB earlier; single-caller makes batching pure loss |
 
 The net effect is a slightly slower per-token rate than a model chosen to be fast at all costs, accepted only where it buys answer quality. Speculative decoding is the opposite trade: free speed that does not touch quality, so it is on by default.

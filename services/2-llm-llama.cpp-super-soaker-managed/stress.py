@@ -204,7 +204,7 @@ def worker(idx, args, deadline, stats, lock, stop):
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--base-url", default="http://127.0.0.1:8080")
-    ap.add_argument("--model", default="LFM2.5-2.6B")
+    ap.add_argument("--model", default="LFM3-1.7B-QAD-Q4_0")
     ap.add_argument("--duration", type=int, default=300,
                     help="seconds to run; 0 = until Ctrl-C")
     ap.add_argument("--concurrency", type=int, default=2)
